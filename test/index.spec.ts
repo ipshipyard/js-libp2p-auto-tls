@@ -276,6 +276,106 @@ describe('auto-tls', () => {
     expect(dispatched).to.equal(0)
   })
 
+  it('should provision the TLS certificate again after a restart', async () => {
+    autoTLS = new AutoTLS(components, {
+      provisionDelay: 10
+    })
+    await start(autoTLS)
+
+    autoTLS.fetchAcmeCertificate = Sinon.stub().resolves(CERT)
+
+    components.keychain.exportKey.withArgs(DEFAULT_CERTIFICATE_PRIVATE_KEY_NAME).resolves(certificateKey)
+
+    for (let i = 0; i < 2; i++) {
+      const eventPromise = pEvent(components.events, 'certificate:provision', {
+        timeout: 5000
+      })
+
+      components.events.safeDispatchEvent('self:peer:update', {
+        detail: {
+          peer: stubInterface<Peer>()
+        }
+      })
+
+      await expect(eventPromise).to.eventually.have.nested.property('detail.cert', CERT)
+
+      await stop(autoTLS)
+      await start(autoTLS)
+    }
+
+    expect(autoTLS.fetchAcmeCertificate).to.have.property('callCount', 1)
+  })
+
+  it('should provision the TLS certificate after a restart when stopped while fetching it', async () => {
+    autoTLS = new AutoTLS(components, {
+      provisionDelay: 10
+    })
+    await start(autoTLS)
+
+    const onProvision = Sinon.stub()
+    components.events.addEventListener('certificate:provision', onProvision)
+
+    autoTLS.fetchAcmeCertificate = async () => {
+      await stop(autoTLS)
+
+      return CERT
+    }
+
+    components.keychain.exportKey.withArgs(DEFAULT_CERTIFICATE_PRIVATE_KEY_NAME).resolves(certificateKey)
+
+    components.events.safeDispatchEvent('self:peer:update', {
+      detail: {
+        peer: stubInterface<Peer>()
+      }
+    })
+
+    await delay(1000)
+
+    expect(onProvision).to.have.property('called', false)
+
+    await start(autoTLS)
+
+    const eventPromise = pEvent(components.events, 'certificate:provision', {
+      timeout: 5000
+    })
+
+    components.events.safeDispatchEvent('self:peer:update', {
+      detail: {
+        peer: stubInterface<Peer>()
+      }
+    })
+
+    await expect(eventPromise).to.eventually.have.nested.property('detail.cert', CERT)
+  })
+
+  it('should provision the TLS certificate when restarted while fetching it', async () => {
+    autoTLS = new AutoTLS(components, {
+      provisionDelay: 10
+    })
+    await start(autoTLS)
+
+    autoTLS.fetchAcmeCertificate = async () => {
+      await stop(autoTLS)
+      await start(autoTLS)
+
+      return CERT
+    }
+
+    components.keychain.exportKey.withArgs(DEFAULT_CERTIFICATE_PRIVATE_KEY_NAME).resolves(certificateKey)
+
+    const eventPromise = pEvent(components.events, 'certificate:provision', {
+      timeout: 5000
+    })
+
+    components.events.safeDispatchEvent('self:peer:update', {
+      detail: {
+        peer: stubInterface<Peer>()
+      }
+    })
+
+    await expect(eventPromise).to.eventually.have.nested.property('detail.cert', CERT)
+  })
+
   it('should remap domain names when the external IP address changes', async () => {
     autoTLS = new AutoTLS(components, {
       provisionDelay: 10
