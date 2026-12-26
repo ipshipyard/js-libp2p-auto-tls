@@ -118,6 +118,8 @@ export class AutoTLS implements AutoTLSInterface {
   async stop (): Promise<void> {
     this.components.events.removeEventListener('self:peer:update', this.onSelfPeerUpdate)
     this.shutdownController?.abort()
+    // send the certificate to the new listeners if the node is started again
+    this.certificate = undefined
     clearTimeout(this.renewTimeout)
     await stop(this.onSelfPeerUpdate, this.domainMapper)
     this.started = false
@@ -143,13 +145,14 @@ export class AutoTLS implements AutoTLSInterface {
     }
 
     this.fetching = true
+    const signal = this.shutdownController?.signal
 
     Promise.resolve().then(async () => {
       let attempt = 0
 
       while (true) {
-        if (this.shutdownController?.signal.aborted === true) {
-          throw this.shutdownController.signal.reason
+        if (signal?.aborted === true) {
+          throw signal.reason
         }
 
         try {
@@ -170,14 +173,24 @@ export class AutoTLS implements AutoTLSInterface {
       })
       .finally(() => {
         this.fetching = false
+
+        // the node was restarted before fetching finished
+        if (signal !== this.shutdownController?.signal) {
+          this.onSelfPeerUpdate()
+        }
       })
   }
 
   private async fetchCertificate (multiaddrs: Multiaddr[], options?: AbortOptions): Promise<void> {
     this.log('fetching certificate')
 
+    const shutdownSignal = this.shutdownController?.signal
     const certificatePrivateKey = await loadOrCreateKey(this.components.keychain, this.certificatePrivateKeyName, this.certificatePrivateKeyBits)
     const { pem, cert } = await this.loadOrCreateCertificate(certificatePrivateKey, multiaddrs, options)
+    if (shutdownSignal?.aborted === true) {
+      this.log('stopped while fetching certificate')
+      return
+    }
 
     let event: CertificateEvent = 'certificate:provision'
 
