@@ -4,6 +4,7 @@ import { TypedEventEmitter, start, stop } from '@libp2p/interface'
 import { defaultLogger } from '@libp2p/logger'
 import { peerIdFromPrivateKey } from '@libp2p/peer-id'
 import { multiaddr } from '@multiformats/multiaddr'
+import { X509Certificate } from '@peculiar/x509'
 import { expect } from 'aegir/chai'
 import { MemoryDatastore } from 'datastore-core'
 import delay from 'delay'
@@ -223,6 +224,85 @@ describe('auto-tls', () => {
     const event = await eventPromise
     expect(event).to.have.nested.property('detail.cert', CERT)
     expect(autoTLS.fetchAcmeCertificate).to.have.property('called', true)
+  })
+
+  it('should dispatch a renew event when the TLS certificate is renewed', async () => {
+    autoTLS = new AutoTLS(components, {
+      provisionDelay: 10,
+      // renew the first certificate shortly after it has been provisioned
+      renewThreshold: new X509Certificate(CERT).notAfter.getTime() - Date.now() - 1000
+    })
+    await start(autoTLS)
+
+    const onProvision = Sinon.stub()
+    components.events.addEventListener('certificate:provision', onProvision)
+
+    const provisionPromise = pEvent(components.events, 'certificate:provision')
+    const renewPromise = pEvent(components.events, 'certificate:renew', {
+      timeout: 5000
+    })
+
+    autoTLS.fetchAcmeCertificate = Sinon.stub()
+      .onFirstCall().resolves(CERT)
+      .onSecondCall().resolves(CERT_FOR_OTHER_KEY)
+
+    components.keychain.exportKey.withArgs(DEFAULT_CERTIFICATE_PRIVATE_KEY_NAME).resolves(certificateKey)
+
+    components.events.safeDispatchEvent('self:peer:update', {
+      detail: {
+        peer: stubInterface<Peer>()
+      }
+    })
+
+    await expect(provisionPromise).to.eventually.have.nested.property('detail.cert', CERT)
+    await expect(renewPromise).to.eventually.have.nested.property('detail.cert', CERT_FOR_OTHER_KEY)
+    expect(onProvision).to.have.property('callCount', 1)
+  })
+
+  it('should not dispatch an event when the renewal timer fires before the TLS certificate is due for renewal', async () => {
+    // the certificate expires in 2124 so the renewal timer is capped at the
+    // longest supported timeout
+    const clock = Sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+      shouldAdvanceTime: true
+    })
+
+    try {
+      autoTLS = new AutoTLS(components, {
+        provisionDelay: 10
+      })
+      await start(autoTLS)
+
+      const onProvision = Sinon.stub()
+      const onRenew = Sinon.stub()
+      components.events.addEventListener('certificate:provision', onProvision)
+      components.events.addEventListener('certificate:renew', onRenew)
+
+      const eventPromise = pEvent(components.events, 'certificate:provision')
+      const loadSpy = Sinon.spy(components.datastore, 'get')
+
+      autoTLS.fetchAcmeCertificate = Sinon.stub().resolves(CERT)
+
+      components.keychain.exportKey.withArgs(DEFAULT_CERTIFICATE_PRIVATE_KEY_NAME).resolves(certificateKey)
+
+      components.events.safeDispatchEvent('self:peer:update', {
+        detail: {
+          peer: stubInterface<Peer>()
+        }
+      })
+
+      await eventPromise
+
+      await clock.tickAsync(Math.pow(2, 31))
+      await delay(1000)
+
+      expect(loadSpy).to.have.property('callCount', 2)
+      expect(autoTLS.fetchAcmeCertificate).to.have.property('callCount', 1)
+      expect(onProvision).to.have.property('callCount', 1)
+      expect(onRenew).to.have.property('called', false)
+    } finally {
+      clock.restore()
+    }
   })
 
   it('should not provision when there are no public addresses', async () => {

@@ -41,6 +41,7 @@ export class AutoTLS implements AutoTLSInterface {
   private started: boolean
   private shutdownController?: AbortController
   public certificate?: Certificate
+  private dispatchedCertificate?: string
   private fetching: boolean
   private readonly onSelfPeerUpdate: DebouncedFunction
   private renewTimeout?: ReturnType<typeof setTimeout>
@@ -120,6 +121,7 @@ export class AutoTLS implements AutoTLSInterface {
     this.shutdownController?.abort()
     clearTimeout(this.renewTimeout)
     await stop(this.onSelfPeerUpdate, this.domainMapper)
+    this.dispatchedCertificate = undefined
     this.started = false
   }
 
@@ -179,12 +181,6 @@ export class AutoTLS implements AutoTLSInterface {
     const certificatePrivateKey = await loadOrCreateKey(this.components.keychain, this.certificatePrivateKeyName, this.certificatePrivateKeyBits)
     const { pem, cert } = await this.loadOrCreateCertificate(certificatePrivateKey, multiaddrs, options)
 
-    let event: CertificateEvent = 'certificate:provision'
-
-    if (this.certificate != null) {
-      event = 'certificate:renew'
-    }
-
     this.certificate = {
       key: certificatePrivateKey,
       cert: pem,
@@ -207,6 +203,18 @@ export class AutoTLS implements AutoTLSInterface {
           this.log.error('error renewing certificate - %e', err)
         })
     }, Math.min(renewAt.getTime() - Date.now(), Math.pow(2, 31) - 1))
+
+    // the renewal timer fires early if the renewal is further away than the
+    // longest supported timeout, in which case the certificate has not changed
+    if (pem === this.dispatchedCertificate) {
+      this.log('certificate has not changed')
+      return
+    }
+
+    // `this.certificate` is unset during renewal so cannot be used to tell if a
+    // certificate has been provisioned before
+    const event: CertificateEvent = this.dispatchedCertificate == null ? 'certificate:provision' : 'certificate:renew'
+    this.dispatchedCertificate = pem
 
     // emit a certificate event
     this.log('dispatching %s', event)
